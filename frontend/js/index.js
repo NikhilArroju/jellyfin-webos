@@ -177,9 +177,9 @@ function Init() {
 
     navigationInit();
 
-    if (storage.exists('connected_servers')) {
-        connected_servers = storage.get('connected_servers')
-        var first_server = connected_servers[Object.keys(connected_servers)[0]]
+    var saved_servers = getConnectedServers();
+    var first_server = saved_servers[Object.keys(saved_servers)[0]];
+    if (first_server) {
         document.querySelector('#baseurl').value = first_server.baseurl;
         document.querySelector('#auto_connect').checked = first_server.auto_connect;
         if (window.performance && window.performance.navigation.type == window.performance.navigation.TYPE_BACK_FORWARD) {
@@ -190,8 +190,8 @@ function Init() {
                 handleServerSelect();
             }
         }
-        renderServerList(connected_servers);
     }
+    renderServerList();
 }
 // Just ensure that the string has no spaces, and begins with either http:// or https:// (case insensitively), and isn't empty after the ://
 function validURL(str) {
@@ -285,19 +285,32 @@ function getManifest(baseurl) {
     });
 }
 
+/* Saved servers, keyed by server Id, most recently used first */
+
+var MAX_SAVED_SERVERS = 10;
+
 function getConnectedServers() {
-    connected_servers = storage.get('connected_servers');
-    if (!connected_servers) {
-        connected_servers = {};
+    var servers = storage.get('connected_servers');
+    if (!servers || typeof servers !== 'object' || servers instanceof Array) {
+        return {};
     }
-    return connected_servers;
+    return servers;
 }
 
+function setConnectedServers(servers) {
+    storage.set('connected_servers', servers);
+}
+
+function forgetServer(server_id) {
+    var servers = getConnectedServers();
+    delete servers[server_id];
+    setConnectedServers(servers);
+}
 
 function handleSuccessServerInfo(data, baseurl, auto_connect) {
     curr_req = false;
 
-    connected_servers = getConnectedServers();
+    var connected_servers = getConnectedServers();
     for (var server_id in connected_servers) {
         var server = connected_servers[server_id]
         if (server.baseurl == baseurl) {
@@ -307,77 +320,73 @@ function handleSuccessServerInfo(data, baseurl, auto_connect) {
                 displayError("The server ID has changed since the last connection, please check if you are reaching your own server. To connect anyway, click connect again.");
                 delete connected_servers[server_id]
                 connected_servers[data.Id] = ({ 'baseurl': baseurl, 'auto_connect': false, 'id': false })
-                storage.set('connected_server', connected_servers)
+                setConnectedServers(connected_servers)
+                renderServerList()
                 return false
             }
         }
     }
 
 
-    connected_servers = lruStrategy(connected_servers,4, { 'baseurl': baseurl, 'auto_connect': auto_connect, 'id': data.Id, 'Name':data.ServerName })
+    connected_servers = lruStrategy(connected_servers, MAX_SAVED_SERVERS, { 'baseurl': baseurl, 'auto_connect': auto_connect, 'id': data.Id, 'Name': data.ServerName })
 
-    storage.set('connected_servers', connected_servers);
+    setConnectedServers(connected_servers);
 
 
     getManifest(baseurl)
     return true;
 }
 
-function lruStrategy(old_items,max_items,new_item) {
-    var result = {}
-    var id = new_item.id
+function lruStrategy(old_items, max_items, new_item) {
+    var result = {};
+    var count = 1;
 
-    delete old_items[id] // LRU: re-insert entry (in front) each time it is used
-    result[id] =  new_item
-    var keys = Object.keys(old_items)
-    for (var i=0; i<max_items-1; i++){
-        var current_key=keys[i]
-        result[current_key] = old_items[current_key]
+    // LRU: re-insert entry (in front) each time it is used
+    result[new_item.id] = new_item;
+
+    var keys = Object.keys(old_items);
+    for (var i = 0; i < keys.length && count < max_items; i++) {
+        var key = keys[i];
+        var item = old_items[key];
+        // Drop the previous entry for this server, and any other entry for the same URL
+        if (key == new_item.id || !item || item.baseurl == new_item.baseurl) {
+            continue;
+        }
+        result[key] = item;
+        count++;
     }
-    return result
+    return result;
 }
 
 function handleSuccessManifest(data, baseurl) {
-    if(data.start_url.includes("/web")){
-        var hosturl = normalizeUrl(baseurl + "/" + data.start_url);
+    var hosturl;
+    if (data.start_url.includes("/web")) {
+        hosturl = normalizeUrl(baseurl + "/" + data.start_url);
     } else {
-        var hosturl = normalizeUrl(baseurl + "/web/" + data.start_url);
+        hosturl = normalizeUrl(baseurl + "/web/" + data.start_url);
     }
 
     curr_req = false;
 
+    var connected_servers = getConnectedServers();
     for (var server_id in connected_servers) {
-        var info = connected_servers[server_id]
-        if (info['baseurl' ] == baseurl) {
-            info['hosturl'] = hosturl
-            info['Address'] = info['Address'] || baseurl
-
-            storage.set('connected_servers', connected_servers)
-            console.log("martin:handleSuccessManifest modified server");
-            console.log(info);
-
-        // avoid Promise as it's buggy in some WebOS
-            getTextToInject(function (bundle) {
-                handoff(hosturl, bundle);
-            }, function (error) {
-                console.error(error);
-                displayError(error);
-                hideConnecting();
-                curr_req = false;
-            });
-            return;
+        var info = connected_servers[server_id];
+        if (info.baseurl == baseurl) {
+            info.hosturl = hosturl;
+            setConnectedServers(connected_servers);
+            break;
         }
     }
-    //no id, unshoft generates unique(?) index
-    connected_servers.unshift({
-        'baseurl': baseurl,
-        'hosturl': hosturl,
-        'Name': data.shortname,
-        'Address': new URL(baseurl).hostname.slice(0,8),
-    })
-    storage.set('connected_server', servers)
-    console.log("martin:handleSuccessManifest added server");
-    console.log(info);
+
+    // avoid Promise as it's buggy in some WebOS
+    getTextToInject(function (bundle) {
+        handoff(hosturl, bundle);
+    }, function (error) {
+        console.error(error);
+        displayError(error);
+        hideConnecting();
+        curr_req = false;
+    });
 }
 
 function handleAbort() {
@@ -402,7 +411,6 @@ function handleFailure(data) {
     }
 
     hideConnecting();
-    storage.remove('connected_server');
     curr_req = false;
 }
 
@@ -535,6 +543,7 @@ window.addEventListener('message', function (msg) {
     switch (msg.type) {
         case 'selectServer':
             startDiscovery();
+            renderServerList();
             document.querySelector('.container').style.display = '';
             hideConnecting();
             contentFrame.style.display = 'none';
@@ -549,50 +558,94 @@ window.addEventListener('message', function (msg) {
 /* Server auto-discovery */
 
 var discovered_servers = {};
-var connected_servers = {};
 
-function renderServerList(server_list) {
-    for (var server_id in server_list) {
-        var server = server_list[server_id];
-        renderSingleServer(server_id, server);
+function isSavedServer(saved_servers, server) {
+    for (var server_id in saved_servers) {
+        var saved = saved_servers[server_id];
+        if (server_id == server.Id || saved.baseurl == normalizeUrl(server.Address)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Renders saved servers (most recently used first), followed by discovered servers that are not saved yet
+function renderServerList() {
+    var server_list = document.getElementById("serverlist");
+    var focused_id = document.activeElement ? document.activeElement.id : null;
+
+    server_list.innerHTML = "";
+
+    var saved_servers = getConnectedServers();
+    for (var server_id in saved_servers) {
+        var saved = saved_servers[server_id];
+        if (saved && saved.baseurl) {
+            renderSingleServer(server_list, server_id, saved.Name, saved.baseurl, true);
+        }
+    }
+
+    for (var discovered_id in discovered_servers) {
+        var discovered = discovered_servers[discovered_id];
+        if (!isSavedServer(saved_servers, discovered)) {
+            renderSingleServer(server_list, discovered_id, discovered.Name, discovered.Address, false);
+        }
+    }
+
+    // Keep focus on the same button if it still exists after re-rendering
+    if (focused_id && !document.getElementById(focused_id)) {
+        var first_button = server_list.querySelector("button");
+        if (first_button && isVisible(server_list)) {
+            first_button.focus();
+        } else {
+            navigationInit();
+        }
+    } else if (focused_id) {
+        document.getElementById(focused_id).focus();
     }
 }
 
-function renderSingleServer(server_id, server) {
-    var server_list = document.getElementById("serverlist");
-    var server_card = document.getElementById("server_" + server.Id);
-
-    if (!server_card) {
-        server_card = document.createElement("li");
-        server_card.id = "server_" + server_id;
-        server_card.className = "server_card";
-        server_list.appendChild(server_card);
-    }
-    server_card.innerHTML = "";
+function renderSingleServer(server_list, server_id, name, address, saved) {
+    var server_card = document.createElement("li");
+    server_card.id = "server_" + server_id;
+    server_card.className = "server_card";
+    server_list.appendChild(server_card);
 
     // Server name
     var title = document.createElement("div");
     title.className = "server_card_title";
-    title.innerText = server.Name;
+    title.innerText = name || address;
     server_card.appendChild(title);
 
     // Server URL
     var server_url = document.createElement("div");
     server_url.className = "server_card_url";
-    server_url.innerText = server.Address;
+    server_url.innerText = address;
     server_card.appendChild(server_url);
 
-    // Button
+    // Connect button
     var btn = document.createElement("button");
+    btn.id = "connect_" + server_id;
     btn.innerText = "Connect";
     btn.type = "button";
-    btn.value = server.Address;
     btn.onclick = function () {
-        var urlfield = document.getElementById("baseurl");
-        urlfield.value = this.value;
+        document.getElementById("baseurl").value = address;
         handleServerSelect();
     };
     server_card.appendChild(btn);
+
+    // Remove button, for saved servers only
+    if (saved) {
+        var remove_btn = document.createElement("button");
+        remove_btn.id = "forget_" + server_id;
+        remove_btn.className = "server_card_forget";
+        remove_btn.innerText = "Remove";
+        remove_btn.type = "button";
+        remove_btn.onclick = function () {
+            forgetServer(server_id);
+            renderServerList();
+        };
+        server_card.appendChild(remove_btn);
+    }
 }
 
 
@@ -616,7 +669,7 @@ function verifyThenAdd(server) {
                 server.system_info_public = data;
                 if (!discovered_servers[server.Id]) {
                     discovered_servers[server.Id] = server;
-                    renderServerList(discovered_servers);
+                    renderServerList();
                 }
             }
             servers_verifying[server.Id] = true;

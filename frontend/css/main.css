@@ -153,7 +153,13 @@ input[type=checkbox]:focus {
     width: 33%;
     margin: 0.3em;
 }
-server_card_url
+
+.server_card_title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .server_card_version, .server_card_url {
     color: gray;
     font-size: 0.7em;
@@ -161,4 +167,20 @@ server_card_url
     width: 90%;
     overflow : hidden;
     text-overflow: ellipsis;
+}
+
+.server_card button {
+    margin: 0.3em 0;
+}
+
+.server_card button.server_card_forget {
+    font-size: 0.7em;
+    font-weight: normal;
+    background: transparent;
+    color: gray;
+}
+
+.server_card button.server_card_forget:focus {
+    background: tomato;
+    color: #000;
 }
